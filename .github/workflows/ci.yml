@@ -1,0 +1,28 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  feature-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 只装测试需要的：特征计算用 numpy，train.mirror_features 用不到 sklearn 的模型类，
+      # 但 train.py 顶部 import 了 sklearn，所以一起装。
+      - name: Install deps
+        run: pip install numpy scikit-learn pytest
+
+      - name: Feature invariants
+        run: python -m pytest gesture/tests -q
+
+      # 语法检查不 import 模块，所以不需要装 mediapipe
+      - name: Syntax check
+        run: python -m py_compile backend/main.py backend/ws_gesture.py gesture/collect.py

@@ -17,6 +17,7 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, LinearSVC
@@ -41,6 +42,10 @@ def make_models():
         ("kNN-5", make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=5))),
         ("逻辑回归", make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))),
         ("线性SVC", make_pipeline(StandardScaler(), LinearSVC(C=1.0))),
+        # 42 -> 64 -> 14 的小网络：证明「加容量」在这个任务上换不来收益
+        ("小MLP(64)", make_pipeline(StandardScaler(),
+                                    MLPClassifier(hidden_layer_sizes=(64,), max_iter=800,
+                                                  random_state=0))),
     ]
 
 

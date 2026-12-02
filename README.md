@@ -1,5 +1,7 @@
 # 实时手势交互训练系统
 
+[![tests](https://github.com/huanweishiroko/motrack/actions/workflows/ci.yml/badge.svg)](https://github.com/huanweishiroko/motrack/actions/workflows/ci.yml)
+
 ## 项目简介
 
 基于前后端分离架构的实时手势交互训练系统。
