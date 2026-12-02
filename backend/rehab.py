@@ -1,0 +1,237 @@
+# -*- coding: utf-8 -*-
+"""康复训练通道：/ws/rehab
+
+与 /ws/gesture 的区别：
+  · 不做 14 类分类，而是「对某个指定动作打分 + 数次数」
+  · 返回逐指得分、最差手指、组内已完成次数，直接给前端渲染
+  · 支持切换动作（文本消息 {"action": "握拳"}），支持指定评分的手（side）
+
+协议
+----
+上行  二进制帧 = 原始 JPEG 字节（和 /ws/gesture 一样，不套 JSON）
+      文本帧   = {"action": "全张开|握拳|捏合|单指伸|比耶"} 或 "ping"
+
+下行  {"type":"rep", "detected":true, "action":"全张开", "score":78.3,
+       "fingers":{"拇指":82.1,...}, "worst_finger":"中指", "worst":41.0,
+       "passed":true, "count":3, "hint":"保持住", "ts":1764...}
+
+      {"type":"state", "detected":false, "feedback":"没有检测到手", "count":3}
+      {"type":"pong"}
+      {"type":"error", "code":"decode_failed", "msg":"无法解码图像"}
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import time
+
+import cv2
+import numpy
+from fastapi import APIRouter, WebSocket
+from starlette.websockets import WebSocketDisconnect
+
+import main
+from anyio import to_thread
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_GESTURE = os.path.join(_HERE, "..", "gesture")
+if _GESTURE not in sys.path:
+    sys.path.insert(0, _GESTURE)
+
+from gesture_features import decide_mirror, extract   # noqa: E402
+import rehab_engine as RE                             # noqa: E402
+
+router = APIRouter()
+
+ACTIONS = ["全张开", "握拳", "捏合", "单指伸", "比耶"]
+MAX_DETECTORS = 2          # 康复场景通常单人，给两个够了；超了退回共享检测器
+_slots = asyncio.Semaphore(MAX_DETECTORS)
+
+
+def _profile():
+    """模板文件缺失就现场重算一次（需要 gesture/data/gesture_data.csv）。"""
+    try:
+        return RE.load_profile()
+    except FileNotFoundError:
+        import rehab_profile as RP
+        print("[rehab] 找不到 rehab_profile.json，正在重算…")
+        p = RP.build()
+        import json
+        with open(RE.PROFILE, "w", encoding="utf-8") as f:
+            json.dump(p, f, ensure_ascii=False, indent=2)
+        return p
+
+
+PROFILE = _profile()
+
+
+class Detector:
+    """每连接一个 VIDEO 检测器；时间戳必须严格递增。"""
+
+    def __init__(self, det):
+        self.det = det
+        self._ts = 0
+
+    def detect(self, frame):
+        self._ts = max(int(time.time() * 1000), self._ts + 1)
+        return self.det.detect_for_video(main.to_mp_image(frame), self._ts)
+
+    def close(self):
+        try:
+            self.det.close()
+        except Exception:
+            pass
+
+
+async def _make_detector():
+    if _slots.locked() and _slots._value <= 0:
+        return None
+    await _slots.acquire()
+    try:
+        det = await to_thread.run_sync(
+            main.make_detector, main.ensure_model(main.DEFAULT_MODEL), 2, True)
+    except Exception as e:
+        print(f"[rehab] 检测器创建失败，退回共享实例：{e}")
+        _slots.release()
+        return None
+    return Detector(det)
+
+
+def _pick_hand(result, side: str | None):
+    """从检测结果里挑一只要评分的手，返回 (landmarks, side_name, score)。"""
+    hands, labels = result.hand_landmarks, result.handedness
+    if not hands:
+        return None
+    candidates = []
+    for i, lm in enumerate(hands):
+        cat = labels[i][0] if i < len(labels) and labels[i] else None
+        name = getattr(cat, "category_name", "").lower() or f"hand{i}"
+        conf = float(getattr(cat, "score", 0.0))
+        candidates.append((lm, name, conf))
+    if side:
+        for c in candidates:
+            if c[1] == side:
+                return c
+        return None
+    return max(candidates, key=lambda c: c[2])
+
+
+def _score_frame(frame, action: str, counter: RE.RepCounter, side: str | None, det):
+    """跑在线程池里：检测 → 特征 → 评分 → 计数。返回要下发的 dict。"""
+    result = det.detect(frame)
+    picked = _pick_hand(result, side)
+    if picked is None:
+        return {"type": "state", "detected": False, "count": counter.count,
+                "feedback": "没有检测到手，把手放到画面中间"}
+
+    landmarks, hand_side, conf = picked
+    h, w = frame.shape[:2]
+    mirror, sure = decide_mirror(hand_side, conf, main.TRAIN_SIDE, main.MIN_SIDE_CONF)
+    pts = numpy.array([[lm.x, lm.y, lm.z] for lm in landmarks], numpy.float32)
+    feat = extract(pts, w, h, align=main.CLF_ALIGN,
+                   min_hand_px=main.MIN_HAND_PX, mirror=mirror)
+    if feat is None:
+        return {"type": "state", "detected": False, "count": counter.count,
+                "feedback": "手离镜头太远，靠近一点"}
+
+    res = RE.evaluate(feat, action, PROFILE)
+    counted = counter.feed(int(time.time() * 1000), res["passed"])
+    return {
+        "type": "rep",
+        "detected": True,
+        "action": action,
+        "score": res["score"],
+        "fingers": res["fingers"],
+        "worst_finger": res["worst_finger"],
+        "worst": res["worst"],
+        "passed": res["passed"],
+        "count": counter.count,
+        "just_counted": counted,
+        "hint": RE.hint(res),
+        "hand": hand_side,
+        "side_sure": sure,
+        "ts": int(time.time() * 1000),
+    }
+
+
+@router.websocket("/ws/rehab")
+async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = None):
+    await ws.accept()
+    if action not in ACTIONS:
+        action = "全张开"
+
+    counter = RE.RepCounter()
+    slot = {"blob": None}
+    stop = asyncio.Event()
+    det = None
+    det_tried = False
+
+    async def receiver():
+        nonlocal action
+        try:
+            while not stop.is_set():
+                msg = await ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    stop.set()
+                    return
+                text = msg.get("text")
+                if text is not None:
+                    if "ping" in text:
+                        await ws.send_json({"type": "pong"})
+                        continue
+                    try:
+                        cmd = json.loads(text)
+                        if cmd.get("action") in ACTIONS:
+                            action = cmd["action"]
+                            counter.reset()             # 换动作即重新计数
+                            await ws.send_json({"type": "ack", "action": action})
+                    except Exception:
+                        pass
+                    continue
+                blob = msg.get("bytes")
+                if blob:
+                    slot["blob"] = blob
+        except (WebSocketDisconnect, RuntimeError):
+            stop.set()
+
+    recv_task = asyncio.create_task(receiver())
+    try:
+        while not stop.is_set():
+            blob = slot["blob"]
+            if blob is None:
+                await asyncio.sleep(0.005)
+                continue
+            slot["blob"] = None
+
+            try:
+                arr = numpy.frombuffer(blob, numpy.uint8)
+                frame = cv2.imdecode(arr, cv2.IMREAD_COLOR_RGB)
+            except Exception:
+                frame = None
+            if frame is None:
+                await ws.send_json({"type": "error", "code": "decode_failed",
+                                    "msg": "无法解码图像"})
+                continue
+
+            if det is None and not det_tried:
+                det_tried = True
+                det = await _make_detector()
+            use = det or _shared()
+            payload = await to_thread.run_sync(
+                _score_frame, frame, action, counter, side, use)
+            await ws.send_json(payload)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        stop.set()
+        recv_task.cancel()
+        if det is not None:
+            det.close()
+            _slots.release()
+
+
+def _shared():
+    """名额用完时退回共享的 IMAGE 检测器（比 VIDEO 慢，但功能不降级）。"""
+    return main.get_detector()

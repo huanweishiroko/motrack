@@ -81,6 +81,13 @@ class RepCounter:
         self.cooldown_start = 0
         self.count = 0
 
+    def reset(self):
+        """换动作时清空状态（计数归零、状态回 IDLE）。"""
+        self.state = "IDLE"
+        self.hold_start = 0
+        self.cooldown_start = 0
+        self.count = 0
+
     def feed(self, ts_ms: int, passed: bool) -> bool:
         """喂一帧，返回这一帧是否触发了一次计数。"""
         if self.state == "IDLE":

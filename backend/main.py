@@ -257,3 +257,7 @@ def detect_gesture(data:Gestureinput):
 # 想退回纯 HTTP，把下面两行注释掉即可（HTTP 接口完全不受影响）。
 from ws_gesture import router as _ws_router
 app.include_router(_ws_router)
+
+# 康复训练通道（/ws/rehab）：同样只挂路由，逻辑在 rehab.py。
+from rehab import router as _rehab_router
+app.include_router(_rehab_router)
