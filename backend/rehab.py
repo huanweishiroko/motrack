@@ -30,9 +30,12 @@ import time
 import cv2
 import numpy
 from fastapi import APIRouter, WebSocket
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 from starlette.websockets import WebSocketDisconnect
 
 import main
+import rehab_store as RS
 from anyio import to_thread
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +91,39 @@ def rehab_actions():
         "cooldown_ms": RE.COOLDOWN_MS,
         "actions": actions,
     }
+
+
+# ---------------------------------------------------------------- 训练记录
+class SessionIn(BaseModel):
+    actions: list[str] | None = None
+    target_reps: int = 10
+    hand: str | None = None          # 评分用哪只手；None = 取置信度最高的
+    affected: str | None = None      # 患侧，留给双侧对比用
+
+
+@router.post("/api/rehab/sessions")
+def create_session(body: SessionIn):
+    acts = [a for a in (body.actions or ["全张开"]) if a in PROFILE["actions"]] or ["全张开"]
+    sid = RS.create_session(acts, body.target_reps, body.hand, body.affected)
+    return {"session_id": sid, "actions": acts, "target_reps": body.target_reps}
+
+
+@router.post("/api/rehab/sessions/{sid}/finish")
+def finish_session(sid: int):
+    RS.finish_session(sid)
+    return {"ok": True, "report": RS.report(sid)}
+
+
+@router.get("/api/rehab/sessions/{sid}/report")
+def session_report(sid: int):
+    return RS.report(sid)
+
+
+@router.get("/api/rehab/sessions/{sid}/export.csv", response_class=PlainTextResponse)
+def session_export(sid: int):
+    return PlainTextResponse(
+        RS.export_csv(sid), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="rehab-{sid}.csv"'})
 
 
 class Detector:
@@ -183,7 +219,8 @@ def _score_frame(frame, action: str, counter: RE.RepCounter, side: str | None, d
 
 
 @router.websocket("/ws/rehab")
-async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = None):
+async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = None,
+                   session: int | None = None):
     await ws.accept()
     if action not in ACTIONS:
         action = "全张开"
@@ -247,6 +284,16 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
             use = det or _shared()
             payload = await to_thread.run_sync(
                 _score_frame, frame, action, counter, side, use)
+
+            # 只在「刚完成一次」时落盘，避免每帧写库
+            if session and payload.get("just_counted"):
+                try:
+                    RS.add_rep(session, payload["action"], payload["score"],
+                               payload["worst_finger"], payload["worst"], payload["fingers"])
+                except Exception as e:
+                    print(f"[rehab] 写库失败：{e}")
+            if session:
+                payload["session_id"] = session
             await ws.send_json(payload)
     except (WebSocketDisconnect, RuntimeError):
         pass

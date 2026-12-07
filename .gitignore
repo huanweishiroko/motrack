@@ -67,3 +67,7 @@ test_hands_tasks.py
 gesture/out/
 
 gesture/data/rehab_profile.json
+
+backend/data/
+
+backend/data/
