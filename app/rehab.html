@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>手部康复训练 · Motrack Rehab</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #14171c; --panel-2: #1a1e25; --line: #232830;
+    --text: #e8ecf1; --muted: #8b95a5; --accent: #4c8dff;
+    --ok: #3ddc97; --warn: #ffb454; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; padding: 24px;
+    background: radial-gradient(1100px 600px at 20% -10%, #16203a80, transparent 60%), var(--bg);
+    color: var(--text); font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  h1 span { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 6px; }
+  .badge { padding: 5px 11px; border-radius: 999px; font-size: 12px;
+           background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
+  .badge.on { color: var(--ok); border-color: #1d4437; background: #10241d; }
+  .badge.off { color: var(--err); border-color: #45201f; background: #24120f; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); gap: 16px; }
+  @media (max-width: 880px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+
+  .stage { position: relative; background: #000; aspect-ratio: 4 / 3; }
+  #cam, #overlay { display: block; width: 100%; height: 100%; object-fit: cover; }
+  #overlay { position: absolute; inset: 0; }
+  .stage-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #4a5361; font-size: 13px; }
+  .corner { position: absolute; top: 12px; left: 12px; padding: 5px 10px; border-radius: 8px;
+            font-size: 12px; background: #000000a8; border: 1px solid #ffffff14; color: var(--muted); }
+  .corner.ok { color: var(--ok); } .corner.warn { color: var(--warn); } .corner.err { color: var(--err); }
+
+  .controls { display: flex; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  button { font: inherit; font-size: 13px; padding: 8px 15px; border-radius: 9px; cursor: pointer;
+           border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
+  button:hover:not(:disabled) { background: #212734; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  select, input[type=number] {
+    font: inherit; font-size: 13px; padding: 8px 10px; border-radius: 9px;
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  }
+  input[type=number] { width: 74px; }
+
+  .side { padding: 16px 18px; }
+  .label { font-size: 11px; letter-spacing: 1.2px; color: var(--muted); text-transform: uppercase; }
+  .action { font-size: 24px; font-weight: 680; margin: 4px 0 14px; }
+
+  .ring-row { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }
+  .ring { position: relative; width: 92px; height: 92px; flex: 0 0 auto; }
+  .ring svg { transform: rotate(-90deg); }
+  .ring .num { position: absolute; inset: 0; display: grid; place-items: center;
+               font-size: 20px; font-weight: 680; font-variant-numeric: tabular-nums; }
+  .ring small { font-size: 11px; color: var(--muted); font-weight: 400; }
+  .score-big { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .score-big small { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 4px; }
+
+  .fingers { margin-top: 14px; display: grid; gap: 7px; }
+  .finger { display: grid; grid-template-columns: 52px 1fr 42px; align-items: center; gap: 8px; font-size: 12.5px; }
+  .trace { height: 6px; border-radius: 99px; background: #0a0c0f; overflow: hidden; }
+  .fill { height: 100%; width: 0; border-radius: 99px; background: var(--accent); transition: width .12s; }
+  .fill.ok { background: var(--ok); } .fill.warn { background: var(--warn); } .fill.err { background: var(--err); }
+  .val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .finger.worst { color: var(--warn); } .finger.worst .val { color: var(--warn); font-weight: 600; }
+
+  .hint {
+    margin-top: 16px; padding: 12px 14px; border-radius: 10px; font-size: 14px;
+    background: var(--panel-2); border: 1px solid var(--line); min-height: 44px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .hint.good { border-color: #1d4437; background: #10241d; color: var(--ok); }
+  .hint.bad { border-color: #45201f; background: #24120f; color: var(--err); }
+  .hint.flash { animation: pop .45s ease; }
+  @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.03); } 100% { transform: scale(1); } }
+
+  footer { margin-top: 14px; font-size: 11.5px; color: #5d6878; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>手部康复训练<span>Motrack Rehab · 训练辅助，非医疗器械</span></h1>
+    <span class="badge" id="conn">未连接</span>
+  </header>
+
+  <div class="grid">
+    <!-- 左：画面 -->
+    <div class="card">
+      <div class="stage">
+        <video id="cam" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div class="stage-empty" id="empty">摄像头未开启</div>
+        <div class="corner" id="chip">待机</div>
+      </div>
+      <div class="controls">
+        <button id="start" class="primary">开启摄像头</button>
+        <button id="stop" disabled>停止</button>
+        <select id="action"></select>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)">
+          目标次数 <input id="target" type="number" min="1" max="50" value="10">
+        </label>
+        <button id="reset">重置计数</button>
+      </div>
+    </div>
+
+    <!-- 右：评分 -->
+    <div class="card side">
+      <div class="label">当前动作</div>
+      <div class="action" id="actionName">—</div>
+
+      <div class="ring-row">
+        <div class="ring">
+          <svg width="92" height="92">
+            <circle cx="46" cy="46" r="40" fill="none" stroke="#1a1e25" stroke-width="8"></circle>
+            <circle id="ringBar" cx="46" cy="46" r="40" fill="none" stroke="#4c8dff" stroke-width="8"
+                    stroke-linecap="round" stroke-dasharray="251.3" stroke-dashoffset="251.3"></circle>
+          </svg>
+          <div class="num"><span id="count">0</span><small>&nbsp;/&nbsp;<span id="targetText">10</span></small></div>
+        </div>
+        <div>
+          <div class="score-big"><span id="score">—</span><small>分</small></div>
+          <div class="label" style="margin-top:4px">本次完成度</div>
+        </div>
+      </div>
+
+      <div class="fingers" id="fingers"></div>
+      <div class="hint" id="hint">开启摄像头后把手放到画面中间</div>
+    </div>
+  </div>
+
+  <footer>
+    训练辅助工具，不构成医疗建议；具体训练方案请遵医嘱。系统只在本机处理画面，不上传视频。
+  </footer>
+</div>
+
+<script>
+const HOST = '127.0.0.1:8000';
+const API_ACTIONS = `http://${HOST}/api/rehab/actions`;
+const WS_URL = `ws://${HOST}/ws/rehab`;
+const FINGERS = ['拇指', '食指', '中指', '无名指', '小指'];
+const KEYS = ['wrist','thumb_cmc','thumb_mcp','thumb_ip','thumb_tip',
+              'index_finger_mcp','index_finger_pip','index_finger_dip','index_finger_tip',
+              'middle_finger_mcp','middle_finger_pip','middle_finger_dip','middle_finger_tip',
+              'ring_finger_mcp','ring_finger_pip','ring_finger_dip','ring_finger_tip',
+              'pinky_mcp','pinky_pip','pinky_dip','pinky_tip'];
+const EDGES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+               [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const PALM_IDS = ['wrist','index_finger_mcp','middle_finger_mcp','ring_finger_mcp','pinky_mcp'];
+
+const cam = document.getElementById('cam');
+const overlay = document.getElementById('overlay');
+const empty = document.getElementById('empty');
+const chip = document.getElementById('chip');
+const conn = document.getElementById('conn');
+const selAction = document.getElementById('action');
+const inputTarget = document.getElementById('target');
+const elCount = document.getElementById('count');
+const elTarget = document.getElementById('targetText');
+const elScore = document.getElementById('score');
+const elName = document.getElementById('actionName');
+const elFingers = document.getElementById('fingers');
+const elHint = document.getElementById('hint');
+const ringBar = document.getElementById('ringBar');
+const RING_LEN = 2 * Math.PI * 40;
+
+let stream = null, timer = null, ws = null, wsReady = false, awaiting = false;
+let templates = {}, passMin = 65, count = 0, lastKeypoints = null, lastSide = null;
+let flashUntil = 0;
+
+/* ---------------- 目标姿态模板 ---------------- */
+async function loadTemplates() {
+  const r = await fetch(API_ACTIONS, { cache: 'no-store' });
+  const d = await r.json();
+  templates = d.actions;
+  passMin = d.pass_min;
+  selAction.innerHTML = Object.keys(templates)
+    .map(n => `<option value="${n}">${n}</option>`).join('');
+  elName.textContent = selAction.value;
+}
+
+/* ---------------- 连接 ---------------- */
+function connect() {
+  const action = encodeURIComponent(selAction.value);
+  ws = new WebSocket(`${WS_URL}?action=${action}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { wsReady = true; conn.textContent = '已连接'; conn.className = 'badge on'; };
+  ws.onclose = () => {
+    wsReady = false; awaiting = false;
+    conn.textContent = '连接断开，重试中'; conn.className = 'badge off';
+    setTimeout(() => { if (timer) connect(); }, 1500);
+  };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  ws.onmessage = e => {
+    awaiting = false;
+    try { render(JSON.parse(e.data)); } catch (err) { console.error(err); }
+  };
+}
+
+/* ---------------- 摄像头 ---------------- */
+document.getElementById('start').addEventListener('click', async () => {
+  if (!Object.keys(templates).length) await loadTemplates();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 640, height: 480 }
+    });
+  } catch (err) {
+    elHint.textContent = '摄像头打不开：' + err.message;
+    elHint.className = 'hint bad';
+    return;
+  }
+  cam.srcObject = stream;
+  empty.hidden = true;
+  document.getElementById('start').disabled = true;
+  document.getElementById('stop').disabled = false;
+  count = 0; updateRing();
+  connect();
+  timer = setInterval(tick, 60);
+});
+
+document.getElementById('stop').addEventListener('click', () => {
+  clearInterval(timer); timer = null;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  wsReady = false;
+  document.getElementById('start').disabled = false;
+  document.getElementById('stop').disabled = true;
+  empty.hidden = false;
+  setChip('待机', '');
+});
+
+selAction.addEventListener('change', () => {
+  elName.textContent = selAction.value;
+  count = 0; updateRing();
+  if (ws && wsReady) ws.send(JSON.stringify({ action: selAction.value }));
+});
+
+document.getElementById('reset').addEventListener('click', () => {
+  count = 0; updateRing();
+  if (ws && wsReady) ws.send(JSON.stringify({ action: selAction.value }));
+});
+
+inputTarget.addEventListener('input', () => { elTarget.textContent = inputTarget.value; updateRing(); });
+
+/* ---------------- 抽帧 ---------------- */
+function tick() {
+  if (!cam.videoWidth || !wsReady || awaiting) return;
+  awaiting = true;
+  const c = document.createElement('canvas');
+  c.width = cam.videoWidth; c.height = cam.videoHeight;
+  c.getContext('2d').drawImage(cam, 0, 0);
+  c.toBlob(b => {
+    if (wsReady) b.arrayBuffer().then(buf => ws.send(buf)).catch(() => { awaiting = false; });
+    else awaiting = false;
+  }, 'image/jpeg', 0.7);
+}
+
+/* ---------------- 渲染 ---------------- */
+function setChip(text, cls) { chip.textContent = text; chip.className = 'corner ' + (cls || ''); }
+
+function updateRing() {
+  const target = Math.max(1, Number(inputTarget.value) || 10);
+  elCount.textContent = count;
+  elTarget.textContent = target;
+  const ratio = Math.min(1, count / target);
+  ringBar.setAttribute('stroke-dashoffset', String(RING_LEN * (1 - ratio)));
+  ringBar.setAttribute('stroke', ratio >= 1 ? '#3ddc97' : '#4c8dff');
+}
+
+function render(d) {
+  if (d.type === 'pong' || d.type === 'ack') return;
+
+  if (!d.detected) {
+    setChip(d.feedback || '未检测到手', 'warn');
+    elHint.textContent = d.feedback || '';
+    elHint.className = 'hint';
+    drawHands(null);
+    return;
+  }
+
+  if (d.just_counted) {
+    flashUntil = performance.now() + 600;
+  }
+  if (typeof d.count === 'number' && d.count !== count) {
+    count = d.count;
+    updateRing();
+  }
+
+  elScore.textContent = d.score;
+  elScore.style.color = d.passed ? 'var(--ok)' : 'var(--warn)';
+  setChip(d.passed ? `达标 · ${d.worst_finger} ${d.worst}` : `还差 ${d.worst_finger}`,
+          d.passed ? 'ok' : 'warn');
+
+  renderFingers(d.fingers, d.worst_finger);
+
+  const flashing = performance.now() < flashUntil;
+  elHint.textContent = flashing ? `完成一次！当前 ${count} 次` : d.hint;
+  elHint.className = 'hint' + (d.passed ? ' good' : '') + (flashing ? ' flash' : '');
+
+  drawHands(d);
+}
+
+function renderFingers(fingers, worst) {
+  if (!fingers) return;
+  elFingers.innerHTML = FINGERS.map(name => {
+    const v = fingers[name] ?? 0;
+    const cls = v >= passMin ? 'ok' : v >= 50 ? 'warn' : 'err';
+    return `<div class="finger ${name === worst ? 'worst' : ''}">
+      <span>${name}</span>
+      <span class="trace"><span class="fill ${cls}" style="width:${Math.max(0, Math.min(100, v))}%"></span></span>
+      <span class="val">${v.toFixed(0)}</span>
+    </div>`;
+  }).join('');
+}
+
+/* ---------------- 绘图 ---------------- */
+function drawHands(d) {
+  const ctx = overlay.getContext('2d');
+  const w = overlay.width, h = overlay.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!d || !d.keypoints) return;
+
+  const side = d.hand || 'left';
+  const kp = d.keypoints;
+  const pt = name => { const p = kp[`${side}_${name}`]; return p ? [p[0] * w, p[1] * h] : null; };
+
+  // 用户骨架
+  ctx.strokeStyle = d.passed ? '#3ddc99' : '#8ea6c8';
+  ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (const [a, b] of EDGES) {
+    const p = pt(KEYS[a]), q = pt(KEYS[b]);
+    if (!p || !q) continue;
+    ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]);
+  }
+  ctx.stroke();
+
+  // 目标姿态（虚线，半透明）
+  const tpl = templates[selAction.value];
+  if (tpl) {
+    const W = pt('wrist'), M = pt('middle_finger_mcp');
+    if (W && M) {
+      const palm = Math.hypot(M[0] - W[0], M[1] - W[1]);
+      const cen = PALM_IDS.map(id => pt(id)).filter(Boolean)
+        .reduce((a, p) => [a[0] + p[0] / 5, a[1] + p[1] / 5], [0, 0]);
+      const ang = Math.atan2(M[0] - W[0], -(M[1] - W[1]));   // 模板里中指朝上
+      const cos = Math.cos(ang), sin = Math.sin(ang);
+      const map = ([x, y]) => [
+        cen[0] + (x * cos - y * sin) * palm,
+        cen[1] + (x * sin + y * cos) * palm,
+      ];
+      const P = tpl.points.map(map);
+
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = 'rgba(255, 180, 84, .75)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (const [a, b] of EDGES) { ctx.moveTo(P[a][0], P[a][1]); ctx.lineTo(P[b][0], P[b][1]); }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+cam.addEventListener('loadedmetadata', () => {
+  overlay.width = cam.videoWidth;
+  overlay.height = cam.videoHeight;
+});
+
+loadTemplates()
+  .then(() => { renderFingers({}, null); updateRing(); })
+  .catch(err => {
+    elHint.textContent = '后端未启动：' + err.message;
+    elHint.className = 'hint bad';
+    renderFingers({}, null);
+  });
+</script>
+</body>
+</html>

@@ -67,6 +67,29 @@ def _profile():
 PROFILE = _profile()
 
 
+@router.get("/api/rehab/actions")
+def rehab_actions():
+    """前端画「目标姿态」用的模板点。
+
+    模板在「旋转对齐 + 按掌长归一化 + 减手掌质心」的空间里，
+    21 个点各取 (x, y)；前端按用户自己的掌长与手的角度还原到屏幕上。
+    """
+    actions = {}
+    for name, info in PROFILE["actions"].items():
+        t = info["template"]
+        actions[name] = {
+            "label": info["label"],
+            "points": [[round(t[2 * i], 4), round(t[2 * i + 1], 4)] for i in range(21)],
+            "n": info["n"],
+        }
+    return {
+        "pass_min": RE.PASS_MIN,
+        "hold_ms": RE.HOLD_MS,
+        "cooldown_ms": RE.COOLDOWN_MS,
+        "actions": actions,
+    }
+
+
 class Detector:
     """每连接一个 VIDEO 检测器；时间戳必须严格递增。"""
 
@@ -138,6 +161,8 @@ def _score_frame(frame, action: str, counter: RE.RepCounter, side: str | None, d
 
     res = RE.evaluate(feat, action, PROFILE)
     counted = counter.feed(int(time.time() * 1000), res["passed"])
+    keypoints = {f"{hand_side}_{name}": [round(lm.x, 4), round(lm.y, 4), round(lm.z, 4)]
+                 for name, lm in zip(main.HAND_KEYS, landmarks)}
     return {
         "type": "rep",
         "detected": True,
@@ -152,6 +177,7 @@ def _score_frame(frame, action: str, counter: RE.RepCounter, side: str | None, d
         "hint": RE.hint(res),
         "hand": hand_side,
         "side_sure": sure,
+        "keypoints": keypoints,
         "ts": int(time.time() * 1000),
     }
 
