@@ -41,8 +41,10 @@
 - [x] 每连接 VIDEO 模式检测器（单帧 28ms，共享 IMAGE 约 45–56ms）
 - [x] 运行指标接口 `/api/stats`（p50/p95、FPS、丢帧），前端实时显示
 - [x] 康复模式（进行中）：动作模板与容差、逐指评分、保持/冷却计数、`/ws/rehab` 通道
-- [ ] 康复训练页 `app/rehab.html`（目标姿态叠加 + 逐指提示 + 进度环）
-- [ ] 双侧对比（患侧/健侧对称度）与训练报告导出
+- [x] 康复训练页 `app/rehab.html`（目标姿态虚线叠加 + 逐指得分 + 进度环）
+- [x] 训练记录落盘（SQLite）+ 报告聚合 + CSV 导出
+- [ ] 报告页（训练结束后展示完成率、最弱动作、疲劳指数）
+- [ ] 双侧对比（患侧/健侧对称度）
 - [ ] 业务闭环（会话管理、判定记录、历史趋势）
 
 ## 接口
@@ -53,7 +55,11 @@
 |---|---|---|---|
 | HTTP | `POST /api/Gestureinput` | `{"img_64": "data:image/jpeg;base64,..."}` | 单帧、无状态，保留作回退路径 |
 | WebSocket | `WS /ws/gesture` | **二进制帧**（JPEG 字节，不套 JSON） | 长连接，每连接一份投票历史 |
-| 康复通道 | `WS /ws/rehab?action=全张开&side=left` | 同上 | 对指定动作打分并计数，返回逐指得分 |
+| 康复通道 | `WS /ws/rehab?action=全张开&side=left&session=1` | 同上 | 对指定动作打分并计数，返回逐指得分；带 `session` 时只在计次时落盘 |
+| 康复模板 | `GET /api/rehab/actions` | — | 5 个动作的 21 点模板 + 阈值参数（前端画目标姿态用） |
+| 训练会话 | `POST /api/rehab/sessions` | JSON：`{actions, target_reps, hand, affected}` | 返回 `session_id` |
+| 会话报告 | `GET /api/rehab/sessions/{id}/report` | — | 次数、平均分、最弱动作、疲劳指数、完成率 |
+| 导出 | `GET /api/rehab/sessions/{id}/export.csv` | — | 逐次记录，给治疗师用 Excel 看趋势 |
 | 指标 | `GET /api/stats` | — | 连接数、帧数、丢帧、p50/p95 延迟、FPS |
 
 `/api/stats` 返回示例：
@@ -144,9 +150,11 @@ HTTP 走共享的 IMAGE 检测器，同图约 45–56ms。检测器上限 4 个�
 | 计数 | `IDLE → HOLDING → WAIT_RELEASE`：保持 0.5s 才算一次，且必须**松开**才能记下一次 |
 | 通道 | `/ws/rehab`，每连接独立检测器与计数器，可切动作、可指定手 |
 | 指标 | 从「分类准确率」换成「计数准确率 / 误触发率 / 得分一致率」 |
+| 记录 | 每次训练一个 session，逐次动作落 SQLite；报告给次数、均分、疲劳指数；可导出 CSV |
 
 已实现：`gesture/rehab_profile.py`（模板与容差）、`gesture/rehab_engine.py`（评分与两个计数器）、
-`backend/rehab.py`（通道）。**待做**：训练页、双侧对比、报告导出。
+`backend/rehab.py`（通道 + 模板/会话接口）、`backend/rehab_store.py`（落盘与报告）、
+`app/rehab.html`（训练页）。**待做**：报告页、双侧对比。
 
 ## 已知限制
 
@@ -170,11 +178,13 @@ HTTP 走共享的 IMAGE 检测器，同图约 45–56ms。检测器上限 4 个�
 ```text
 motrack/
 ├── app/
-│   └── index.html              # 前端页面（原生 HTML/JS，摄像头抽帧 + 骨架绘制）
+│   ├── index.html              # 手势识别页（摄像头抽帧 + 骨架 + 指标）
+│   └── rehab.html              # 康复训练页（目标姿态叠加 + 逐指得分 + 进度环）
 ├── backend/
 │   ├── main.py                 # FastAPI 后端主程序（HTTP 接口）
 │   ├── ws_gesture.py           # 手势 WebSocket（每连接独立投票状态）
-│   └── rehab.py                # 康复 WebSocket（逐指评分 + 计数）
+│   ├── rehab.py                # 康复 WebSocket + 模板/会话接口
+│   └── rehab_store.py          # 训练记录落盘（SQLite）+ 报告 + CSV
 ├── docs/
 │   └── 康复训练-产品方案.md      # 康复模式的用户、动作库、指标与排期
 ├── gesture/                    # 21 点特征：采集 → 训练 → 推理
@@ -191,6 +201,7 @@ motrack/
 │   └── out/                    # 派生产物（已忽略，可重生成）
 ├── .venv/                      # 全仓库共用虚拟环境（已忽略）
 ├── test_hands_tasks.py         # MediaPipe 冒烟 / 压测脚本
+├── start_rehab.ps1             # 一键启动康复训练页（后端 + 网页 + 浏览器）
 ├── hand_landmarker.task        # 模型文件 7.8MB（已忽略，首次运行自动下载）
 ├── test*.jpg                   # 手势测试样本
 ├── 项目日志.md                  # 开发决策与踩坑记录
@@ -211,5 +222,17 @@ cd backend
 ```
 
 首次运行会自动下载 `hand_landmarker.task`（约 7.8 MB）。启动后访问 `/docs` 可直接调用接口。
+
+### 康复训练页（一键）
+
+```powershell
+cd E:\motrack
+powershell -ExecutionPolicy Bypass -File .\start_rehab.ps1
+```
+
+脚本会起后端（:8000）+ 静态服务（:5500），等接口就绪后自动打开
+`http://127.0.0.1:5500/rehab.html`，按回车一起关闭。
+
+> 康复页必须走 `http://` 打开：`file://` 下浏览器禁止 `getUserMedia`，摄像头不可用。
 
 > 必须在 `backend/` 目录下启动，否则要写 `backend.main:app`；`--app-dir backend` 也可以。从仓库根启动 `.venv` 会让 watchfiles 监控整个虚拟环境，启动明显变慢。
