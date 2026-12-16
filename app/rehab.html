@@ -127,6 +127,14 @@
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)">
           目标次数 <input id="target" type="number" min="1" max="50" value="10">
         </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)">
+          患侧
+          <select id="affected">
+            <option value="">不指定</option>
+            <option value="left">左手</option>
+            <option value="right">右手</option>
+          </select>
+        </label>
         <button id="reset">重置计数</button>
         <button id="finish">结束并看报告</button>
       </div>
@@ -275,7 +283,8 @@ document.getElementById('start').addEventListener('click', async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         actions: [selAction.value],
-        target_reps: Math.max(1, Number(inputTarget.value) || 10)
+        target_reps: Math.max(1, Number(inputTarget.value) || 10),
+        affected: document.getElementById('affected').value || null
       })
     });
     sessionId = (await r.json()).session_id;
@@ -340,7 +349,9 @@ function showReport(rep) {
         }).join(' / ')
       : '') +
     (rep.symmetry && rep.symmetry.available
-      ? ` · 对称度 ${rep.symmetry.gap_pct}%`
+      ? ` · 对称度 ${rep.symmetry.gap_pct}%` +
+        (rep.symmetry.affected
+          ? `（患侧 ${rep.symmetry.affected === 'left' ? '左手' : '右手'}）` : '')
       : '');
   document.getElementById('repTotal').textContent = `${rep.total_reps} / ${rep.target_reps}`;
   document.getElementById('repRate').textContent = `${rep.completion}%`;

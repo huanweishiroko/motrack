@@ -175,7 +175,8 @@ def report(session_id: int) -> dict:
         "total_reps": total,
         "target_reps": target_total,
         "completion": round(100 * total / target_total, 1) if target_total else 0,
-        "weakest_action": actions[0]["action"] if actions else None,
+        # 只有一个动作时「最弱动作」没有意义，留空显示「—」
+        "weakest_action": actions[0]["action"] if len(actions) > 1 else None,
         "actions": actions,
         "hands": hand_stat,
         "symmetry": symmetry,
