@@ -332,7 +332,13 @@ function showReport(rep) {
   document.getElementById('repTitle').textContent =
     `训练报告 · ${(rep.plan && rep.plan.actions || []).join(' / ')}`;
   document.getElementById('repSub').textContent =
-    `开始 ${rep.started_at || '—'} · 结束 ${rep.ended_at || '—'}`;
+    `开始 ${rep.started_at || '—'} · 结束 ${rep.ended_at || '—'}` +
+    (rep.hands && Object.keys(rep.hands).length
+      ? ' · ' + Object.entries(rep.hands).map(([k, v]) => {
+          const n = k === 'left' ? '左手' : k === 'right' ? '右手' : k;
+          return `${n} ${v.reps} 次（均分 ${v.avg_score}）`;
+        }).join(' / ')
+      : '');
   document.getElementById('repTotal').textContent = `${rep.total_reps} / ${rep.target_reps}`;
   document.getElementById('repRate').textContent = `${rep.completion}%`;
   document.getElementById('repWeak').textContent = rep.weakest_action || '—';

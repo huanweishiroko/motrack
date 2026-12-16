@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS reps (
     rep_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id   INTEGER NOT NULL REFERENCES sessions(session_id),
     action       TEXT NOT NULL,
+    hand         TEXT,             -- left / right：这一下用的是哪只手
     score        REAL NOT NULL,
     worst_finger TEXT,
     worst        REAL,
@@ -51,6 +52,11 @@ def connect(path: str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    # 老库迁移：reps 表没有 hand 列就补上（已有记录 hand 为 NULL）
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(reps)")}
+    if "hand" not in cols:
+        conn.execute("ALTER TABLE reps ADD COLUMN hand TEXT")
+        conn.commit()
     return conn
 
 
@@ -74,13 +80,13 @@ def create_session(actions: list[str], target_reps: int = 10,
 
 
 def add_rep(session_id: int, action: str, score: float, worst_finger: str,
-            worst: float, fingers: dict) -> None:
+            worst: float, fingers: dict, hand: str | None = None) -> None:
     conn = connect()
     try:
         conn.execute(
-            "INSERT INTO reps (session_id, action, score, worst_finger, worst, "
-            "fingers_json, created_at) VALUES (?,?,?,?,?,?,?)",
-            (session_id, action, round(float(score), 1), worst_finger,
+            "INSERT INTO reps (session_id, action, hand, score, worst_finger, worst, "
+            "fingers_json, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (session_id, action, hand, round(float(score), 1), worst_finger,
              round(float(worst), 1), json.dumps(fingers, ensure_ascii=False), _now()))
         conn.commit()
     finally:
@@ -106,7 +112,7 @@ def report(session_id: int) -> dict:
         if s is None:
             return {"error": f"没有 session {session_id}"}
         rows = conn.execute(
-            "SELECT action, score, worst, created_at FROM reps "
+            "SELECT action, hand, score, worst, created_at FROM reps "
             "WHERE session_id = ? ORDER BY rep_id", (session_id,)).fetchall()
     finally:
         conn.close()
@@ -132,6 +138,12 @@ def report(session_id: int) -> dict:
 
     total = len(rows)
     target = plan.get("target_reps", 10) * max(1, len(plan.get("actions", [])))
+    # 按手统计：交替训练时用来看左右手差异（双侧对比的基础）
+    hands: dict[str, list[float]] = {}
+    for r in rows:
+        hands.setdefault(r["hand"] or "unknown", []).append(r["score"])
+    hand_stat = {k: {"reps": len(v), "avg_score": round(sum(v) / len(v), 1)}
+                 for k, v in hands.items()}
     return {
         "session_id": session_id,
         "started_at": s["started_at"],
@@ -144,6 +156,7 @@ def report(session_id: int) -> dict:
         "completion": round(100 * total / target, 1) if target else 0,
         "weakest_action": actions[0]["action"] if actions else None,
         "actions": actions,
+        "hands": hand_stat,
     }
 
 
@@ -152,17 +165,17 @@ def export_csv(session_id: int) -> str:
     conn = connect()
     try:
         rows = conn.execute(
-            "SELECT session_id, action, score, worst_finger, worst, created_at "
+            "SELECT session_id, action, hand, score, worst_finger, worst, created_at "
             "FROM reps WHERE session_id = ? ORDER BY rep_id", (session_id,)).fetchall()
     finally:
         conn.close()
 
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["session_id", "action", "rep_index", "score",
+    w.writerow(["session_id", "action", "hand", "rep_index", "score",
                 "worst_finger", "worst_score", "created_at"])
     for i, r in enumerate(rows, 1):
-        w.writerow([r["session_id"], r["action"], i, r["score"],
+        w.writerow([r["session_id"], r["action"], r["hand"] or "", i, r["score"],
                     r["worst_finger"], r["worst"], r["created_at"]])
     # 开头的 BOM 让 Excel 按 UTF-8 打开，否则中文会显示成乱码（GBK 误读）
     return "\ufeff" + buf.getvalue()

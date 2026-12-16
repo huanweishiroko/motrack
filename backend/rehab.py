@@ -289,7 +289,8 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
             if session and payload.get("just_counted"):
                 try:
                     RS.add_rep(session, payload["action"], payload["score"],
-                               payload["worst_finger"], payload["worst"], payload["fingers"])
+                               payload["worst_finger"], payload["worst"], payload["fingers"],
+                               hand=payload.get("hand"))
                 except Exception as e:
                     print(f"[rehab] 写库失败：{e}")
             if session:
