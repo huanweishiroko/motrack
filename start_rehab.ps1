@@ -1,4 +1,4 @@
-# 一键启动康复训练页：后端 + 静态服务 + 浏览器
+﻿# 一键启动康复训练页：后端 + 静态服务 + 浏览器
 # 用法（仓库根目录）：
 #   powershell -ExecutionPolicy Bypass -File .\start_rehab.ps1
 # 结束：在窗口里按回车，两个后台进程会一起关掉。
