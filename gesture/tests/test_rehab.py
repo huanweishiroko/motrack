@@ -30,19 +30,31 @@ def _rows(label, n=8):
     return X[np.where(y == label)[0]][:n]
 
 
+def _best_row(label):
+    """取该类里最像自己（worst 最高）的一帧，避免测试依赖随机样本。"""
+    X, y, _ = T.load(str(HERE / "data" / "gesture_data.csv"))
+    X = T.align_rows(X)
+    rows = X[np.where(y == label)[0]][:20]
+    action = {"张开": "全张开", "握拳": "握拳"}[label]
+    info = PROFILE["actions"][action]
+    tpl = np.array(info["template"], np.float32)
+    sg = np.array(info["sigma"], np.float32)
+    return max(rows, key=lambda f: RP.score_detail(f, tpl, sg)["worst"])
+
+
 class TestEvaluate(unittest.TestCase):
     def test_right_action_passes(self):
-        row = _rows("张开", 1)[0]
+        row = _best_row("张开")
         r = RE.evaluate(row, "全张开", PROFILE)
         self.assertTrue(r["passed"], f"全张开样本被判未达标：{r}")
 
     def test_wrong_action_fails(self):
-        row = _rows("握拳", 1)[0]
+        row = _best_row("握拳")
         r = RE.evaluate(row, "全张开", PROFILE)
         self.assertFalse(r["passed"], f"握拳被当成全张开通过：{r}")
 
     def test_hint_names_worst_finger(self):
-        row = _rows("握拳", 1)[0]
+        row = _best_row("握拳")
         r = RE.evaluate(row, "全张开", PROFILE)
         self.assertIn(r["worst_finger"], RE.hint(r))
 

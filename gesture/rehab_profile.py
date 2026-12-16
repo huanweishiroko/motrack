@@ -40,9 +40,10 @@ ACTIONS = {
 }
 
 TOL_SIGMA = 1.5      # 容差 = 1.5σ：用来判「这根手指是否在范围内」（提示用）
-DECAY_SIGMA = 4.0    # 评分衰减用 4σ：让「标准动作」落在 80 分左右，而不是 50 分
+DEAD_SIGMA = 1.0     # 1σ 内算自然抖动，不扣分
+PENALTY_SPAN = 3.0   # 超过 1σ 后按 3σ 线性扣到 0（4σ 归零）
 TOL_FLOOR = 0.02     # σ 下限：某些维方差极小，过窄会让正常人也被判错
-PASS_MIN = 65.0      # 最差手指得分低于它 → 本次动作不算完成
+PASS_MIN = 85.0      # 最差手指得分低于它 → 本次动作不算完成
 
 # 每根手指占的点索引（不含腕 0）
 FINGERS = {
@@ -57,15 +58,20 @@ FINGERS = {
 def score_detail(feat: np.ndarray, template: np.ndarray, sigma: np.ndarray) -> dict:
     """0–100 的逐维得分，再按手指聚合。
 
-    校准依据：若某维服从 N(μ, σ)，则 E|z| ≈ 0.8，得分 ≈ 1 − 0.8/4 = 0.80 ——
-    也就是「自己采的标准动作」约 80 分，做得更好才上 90，分数才有区分度。
+    扣分规则（校准后）：
+        dev = |x - μ| / σ
+        dev ≤ 1   → 不扣分（属于这个动作的自然抖动，标准动作也该有 1σ 的偏差）
+        dev > 1   → 按 (dev - 1) / 3 线性扣分，4σ 处归零
+    这样「自己采的标准动作」平均约 94 分——分数才有区分度，
+    不会出现「动作标准却只有 77 分」的困惑。
 
     **为什么要有 worst**：均值会把单指错误稀释掉。握拳（四指屈）拿去和单指伸模板比，
     四根手指都"对"，均值仍有 80 分——但食指明显没伸直。
     所以「是否完成」看最差的那根手指，而不是平均分。
     """
     dev = np.abs(feat - template) / sigma
-    per_dim = np.clip(1.0 - dev / DECAY_SIGMA, 0.0, 1.0) * 100
+    penalty = np.clip((dev - DEAD_SIGMA) / PENALTY_SPAN, 0.0, 1.0)
+    per_dim = (1.0 - penalty) * 100
     fingers = {}
     for name, pts in FINGERS.items():
         idx = [2 * p + k for p in pts for k in (0, 1)]

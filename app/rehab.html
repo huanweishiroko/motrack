@@ -82,6 +82,26 @@
   @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.03); } 100% { transform: scale(1); } }
 
   footer { margin-top: 14px; font-size: 11.5px; color: #5d6878; line-height: 1.6; }
+
+  /* ---- 报告弹窗 ---- */
+  .mask { position: fixed; inset: 0; background: #000c; display: grid; place-items: center; z-index: 50; padding: 20px; }
+  .modal { width: min(600px, 94vw); max-height: 88vh; overflow: auto; background: var(--panel);
+           border: 1px solid var(--line); border-radius: 16px; padding: 22px 24px; }
+  .modal h2 { margin: 0 0 4px; font-size: 18px; }
+  .modal .sub { color: var(--muted); font-size: 12px; margin-bottom: 16px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+  .kpi { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .kpi b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .kpi span { font-size: 11px; color: var(--muted); }
+  .rtable { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 16px; }
+  .rtable th, .rtable td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+  .rtable th { color: var(--muted); font-weight: 500; font-size: 11.5px; }
+  .rtable td.num { font-variant-numeric: tabular-nums; }
+  .modal-actions { display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
+  .btn-link { display: inline-flex; align-items: center; font-size: 13px; padding: 8px 15px;
+              border-radius: 9px; border: 1px solid var(--line); background: var(--panel-2);
+              color: var(--text); text-decoration: none; }
+  .btn-link:hover { background: #212734; }
 </style>
 </head>
 <body>
@@ -108,6 +128,7 @@
           目标次数 <input id="target" type="number" min="1" max="50" value="10">
         </label>
         <button id="reset">重置计数</button>
+        <button id="finish">结束并看报告</button>
       </div>
     </div>
 
@@ -141,9 +162,33 @@
   </footer>
 </div>
 
+<!-- 训练报告 -->
+<div class="mask" id="reportMask" hidden>
+  <div class="modal">
+    <h2 id="repTitle">本次训练报告</h2>
+    <div class="sub" id="repSub"></div>
+    <div class="kpis">
+      <div class="kpi"><span>完成次数</span><b id="repTotal">—</b></div>
+      <div class="kpi"><span>完成率</span><b id="repRate">—</b></div>
+      <div class="kpi"><span>最弱动作</span><b id="repWeak" style="font-size:15px">—</b></div>
+      <div class="kpi"><span>平均分</span><b id="repAvg">—</b></div>
+    </div>
+    <table class="rtable">
+      <thead><tr><th>动作</th><th>次数</th><th>均分</th><th>最低分</th><th>疲劳</th></tr></thead>
+      <tbody id="repRows"></tbody>
+    </table>
+    <div class="modal-actions">
+      <a id="downloadCsv" class="btn-link" download>导出 CSV</a>
+      <button id="closeReport">关闭</button>
+      <button id="againBtn" class="primary">再来一轮</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const HOST = '127.0.0.1:8000';
-const API_ACTIONS = `http://${HOST}/api/rehab/actions`;
+const API = `http://${HOST}`;
+const API_ACTIONS = `${API}/api/rehab/actions`;
 const WS_URL = `ws://${HOST}/ws/rehab`;
 const FINGERS = ['拇指', '食指', '中指', '无名指', '小指'];
 const KEYS = ['wrist','thumb_cmc','thumb_mcp','thumb_ip','thumb_tip',
@@ -174,6 +219,7 @@ const RING_LEN = 2 * Math.PI * 40;
 let stream = null, timer = null, ws = null, wsReady = false, awaiting = false;
 let templates = {}, passMin = 65, count = 0, lastKeypoints = null, lastSide = null;
 let flashUntil = 0;
+let sessionId = null, reportShown = false;
 
 /* ---------------- 目标姿态模板 ---------------- */
 async function loadTemplates() {
@@ -189,7 +235,8 @@ async function loadTemplates() {
 /* ---------------- 连接 ---------------- */
 function connect() {
   const action = encodeURIComponent(selAction.value);
-  ws = new WebSocket(`${WS_URL}?action=${action}`);
+  const qs = `?action=${action}` + (sessionId ? `&session=${sessionId}` : '');
+  ws = new WebSocket(`${WS_URL}${qs}`);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => { wsReady = true; conn.textContent = '已连接'; conn.className = 'badge on'; };
   ws.onclose = () => {
@@ -220,7 +267,22 @@ document.getElementById('start').addEventListener('click', async () => {
   empty.hidden = true;
   document.getElementById('start').disabled = true;
   document.getElementById('stop').disabled = false;
-  count = 0; updateRing();
+  count = 0; reportShown = false; updateRing();
+
+  // 建一个训练会话：WS 带 session 参数后，计次时后端才写库
+  try {
+    const r = await fetch(`${API}/api/rehab/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        actions: [selAction.value],
+        target_reps: Math.max(1, Number(inputTarget.value) || 10)
+      })
+    });
+    sessionId = (await r.json()).session_id;
+  } catch (e) {
+    sessionId = null;
+  }
+
   connect();
   timer = setInterval(tick, 60);
 });
@@ -249,6 +311,54 @@ document.getElementById('reset').addEventListener('click', () => {
 });
 
 inputTarget.addEventListener('input', () => { elTarget.textContent = inputTarget.value; updateRing(); });
+
+/* ---------------- 报告 ---------------- */
+document.getElementById('finish').addEventListener('click', () => finishSession(true));
+
+async function finishSession(manual) {
+  if (!sessionId) return;
+  let report = null;
+  try {
+    const r = await fetch(`${API}/api/rehab/sessions/${sessionId}/finish`, { method: 'POST' });
+    report = (await r.json()).report;
+  } catch (e) { return; }
+  if (!report) return;
+  if (!manual && report.total_reps === 0) return;   // 自动触发但一次没做，不弹
+  showReport(report);
+}
+
+function showReport(rep) {
+  reportShown = true;
+  document.getElementById('repTitle').textContent =
+    `训练报告 · ${(rep.plan && rep.plan.actions || []).join(' / ')}`;
+  document.getElementById('repSub').textContent =
+    `开始 ${rep.started_at || '—'} · 结束 ${rep.ended_at || '—'}`;
+  document.getElementById('repTotal').textContent = `${rep.total_reps} / ${rep.target_reps}`;
+  document.getElementById('repRate').textContent = `${rep.completion}%`;
+  document.getElementById('repWeak').textContent = rep.weakest_action || '—';
+  const scores = (rep.actions || []).map(a => a.avg_score);
+  document.getElementById('repAvg').textContent = scores.length
+    ? (scores.reduce((x, y) => x + y, 0) / scores.length).toFixed(1) : '—';
+
+  document.getElementById('repRows').innerHTML = (rep.actions || []).map(a =>
+    `<tr><td>${a.action}</td><td class="num">${a.reps}</td>
+     <td class="num">${a.avg_score}</td><td class="num">${a.min_score}</td>
+     <td class="num" style="color:${a.fatigue < -5 ? 'var(--warn)' : 'inherit'}">${a.fatigue > 0 ? '+' : ''}${a.fatigue}</td></tr>`
+  ).join('') || '<tr><td colspan="5" style="color:var(--muted)">本轮还没有完成的动作</td></tr>';
+
+  document.getElementById('downloadCsv').href =
+    `${API}/api/rehab/sessions/${sessionId}/export.csv`;
+  document.getElementById('reportMask').hidden = false;
+}
+
+document.getElementById('closeReport').addEventListener('click', () => {
+  document.getElementById('reportMask').hidden = true;
+});
+document.getElementById('againBtn').addEventListener('click', () => {
+  document.getElementById('reportMask').hidden = true;
+  document.getElementById('reset').click();
+  reportShown = false;
+});
 
 /* ---------------- 抽帧 ---------------- */
 function tick() {
@@ -292,6 +402,8 @@ function render(d) {
   if (typeof d.count === 'number' && d.count !== count) {
     count = d.count;
     updateRing();
+    const target = Math.max(1, Number(inputTarget.value) || 10);
+    if (!reportShown && count >= target) finishSession(false);
   }
 
   elScore.textContent = d.score;
