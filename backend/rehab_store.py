@@ -164,7 +164,8 @@ def export_csv(session_id: int) -> str:
     for i, r in enumerate(rows, 1):
         w.writerow([r["session_id"], r["action"], i, r["score"],
                     r["worst_finger"], r["worst"], r["created_at"]])
-    return buf.getvalue()
+    # 开头的 BOM 让 Excel 按 UTF-8 打开，否则中文会显示成乱码（GBK 误读）
+    return "\ufeff" + buf.getvalue()
 
 
 if __name__ == "__main__":
