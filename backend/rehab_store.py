@@ -137,13 +137,34 @@ def report(session_id: int) -> dict:
     actions.sort(key=lambda a: a["avg_score"])
 
     total = len(rows)
-    target = plan.get("target_reps", 10) * max(1, len(plan.get("actions", [])))
+    target_total = plan.get("target_reps", 10) * max(1, len(plan.get("actions", [])))
     # 按手统计：交替训练时用来看左右手差异（双侧对比的基础）
     hands: dict[str, list[float]] = {}
     for r in rows:
         hands.setdefault(r["hand"] or "unknown", []).append(r["score"])
     hand_stat = {k: {"reps": len(v), "avg_score": round(sum(v) / len(v), 1)}
                  for k, v in hands.items()}
+
+    # 双侧对称度：只在左右手都有数据时才算
+    symmetry = {"available": False, "gap_pct": None, "affected": s["affected"]}
+    L, R = hand_stat.get("left"), hand_stat.get("right")
+    if L and R and R["avg_score"] and L["avg_score"]:
+        affected = s["affected"] if s["affected"] in ("left", "right") else None
+        # 有患侧：以健侧为基准；没有：以较高的一侧为基准
+        if affected == "left":
+            base, cur = R["avg_score"], L["avg_score"]
+        elif affected == "right":
+            base, cur = L["avg_score"], R["avg_score"]
+        else:
+            base, cur = max(L["avg_score"], R["avg_score"]), min(L["avg_score"], R["avg_score"])
+        symmetry = {
+            "available": True,
+            "left_avg": L["avg_score"],
+            "right_avg": R["avg_score"],
+            "affected": affected,
+            "gap_pct": round(abs(cur - base) / base * 100, 1),
+        }
+
     return {
         "session_id": session_id,
         "started_at": s["started_at"],
@@ -152,11 +173,12 @@ def report(session_id: int) -> dict:
         "affected": s["affected"],
         "plan": plan,
         "total_reps": total,
-        "target_reps": target,
-        "completion": round(100 * total / target, 1) if target else 0,
+        "target_reps": target_total,
+        "completion": round(100 * total / target_total, 1) if target_total else 0,
         "weakest_action": actions[0]["action"] if actions else None,
         "actions": actions,
         "hands": hand_stat,
+        "symmetry": symmetry,
     }
 
 

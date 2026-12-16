@@ -338,6 +338,9 @@ function showReport(rep) {
           const n = k === 'left' ? '左手' : k === 'right' ? '右手' : k;
           return `${n} ${v.reps} 次（均分 ${v.avg_score}）`;
         }).join(' / ')
+      : '') +
+    (rep.symmetry && rep.symmetry.available
+      ? ` · 对称度 ${rep.symmetry.gap_pct}%`
       : '');
   document.getElementById('repTotal').textContent = `${rep.total_reps} / ${rep.target_reps}`;
   document.getElementById('repRate').textContent = `${rep.completion}%`;
