@@ -145,6 +145,37 @@ class TestRepCounter(unittest.TestCase):
     def test_pass_min_single_source(self):
         """阈值只有在 rehab_profile 定义一份，引擎引用它。"""
         self.assertIs(RE.PASS_MIN, RP.PASS_MIN)
+        self.assertIs(RE.RELEASE_MIN, RP.RELEASE_MIN)
+
+    def test_oscillation_around_pass_line_does_not_recount(self):
+        """分数在 85 上下抖（掉到 84 又回到 95）不该算成新的一次。"""
+        c = RE.RepCounter()
+        ts = 0
+        for _ in range(10):                       # 达标 600ms → 第 1 次
+            ts += 60
+            c.feed(ts, True, 96.0)
+        self.assertEqual(c.count, 1)
+        for _ in range(40):                       # 84~96 之间来回抖 2.4 秒
+            ts += 60
+            sc = 96.0 if (ts // 60) % 2 else 84.0
+            c.feed(ts, sc >= 85.0, sc)
+        self.assertEqual(c.count, 1)
+
+    def test_below_release_line_then_pass_counts_again(self):
+        """真的松开（掉到 70 以下）再达标 → 计第 2 次。"""
+        c = RE.RepCounter()
+        ts = 0
+        for _ in range(10):
+            ts += 60
+            c.feed(ts, True, 96.0)
+        self.assertEqual(c.count, 1)
+        for _ in range(3):                        # 松手：分数掉到 40
+            ts += 60
+            c.feed(ts, False, 40.0)
+        for _ in range(12):                       # 重新达标（含冷却后的 500ms 保持）
+            ts += 60
+            c.feed(ts, True, 96.0)
+        self.assertEqual(c.count, 2)
 
 
 class TestCycleCounter(unittest.TestCase):

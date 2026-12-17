@@ -108,6 +108,52 @@ def create_session(body: SessionIn):
     return {"session_id": sid, "actions": acts, "target_reps": body.target_reps}
 
 
+class SetIn(BaseModel):
+    actions: list[str] | None = None
+    target_reps: int | None = None
+    hand: str | None = None
+    affected: str | None = None
+
+
+@router.post("/api/rehab/trainings")
+def new_training():
+    """开始一次训练（一次训练 = 若干组）。"""
+    return {"training_id": RS.create_training()}
+
+
+@router.post("/api/rehab/trainings/{tid}/sets")
+def new_set(tid: int, body: SetIn | None = None):
+    """在训练里开下一组；actions / target_reps 省略则沿用上一组。"""
+    body = body or SetIn()
+    acts = None
+    if body.actions:
+        acts = [a for a in body.actions if a in PROFILE["actions"]] or None
+    return RS.create_set(tid, acts, body.target_reps, body.hand, body.affected)
+
+
+@router.post("/api/rehab/trainings/{tid}/finish")
+def finish_training(tid: int):
+    RS.end_training(tid)
+    return {"ok": True, "report": RS.training_report(tid)}
+
+
+@router.get("/api/rehab/trainings")
+def all_trainings(limit: int = 30):
+    return {"trainings": RS.list_trainings(limit)}
+
+
+@router.get("/api/rehab/trainings/{tid}")
+def training_detail(tid: int):
+    return RS.training_report(tid)
+
+
+@router.get("/api/rehab/trainings/{tid}/export.csv", response_class=PlainTextResponse)
+def training_export(tid: int):
+    return PlainTextResponse(
+        RS.export_training_csv(tid), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="rehab-training-{tid}.csv"'})
+
+
 @router.post("/api/rehab/sessions/{sid}/finish")
 def finish_session(sid: int):
     RS.finish_session(sid)
@@ -192,7 +238,7 @@ def _score_frame(frame, action: str, counters: dict, side: str | None, det):
             too_far = True
             continue
         res = RE.evaluate(feat, action, PROFILE)
-        counted = counter.feed(now, res["passed"])
+        counted = counter.feed(now, res["passed"], res["score"])
         evaluated[label] = {"landmarks": landmarks, "res": res, "counted": counted,
                             "sure": sure, "count": counter.count}
 
@@ -254,7 +300,7 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
     det_tried = False
 
     async def receiver():
-        nonlocal action
+        nonlocal action, session
         try:
             while not stop.is_set():
                 msg = await ws.receive()
@@ -268,6 +314,12 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
                         continue
                     try:
                         cmd = json.loads(text)
+                        if isinstance(cmd.get("session"), int):
+                            session = cmd["session"]          # 开下一组：换会话，计数清零
+                            for c in counters.values():
+                                c.reset()
+                            await ws.send_json({"type": "ack", "session": session})
+                            continue
                         if cmd.get("action") in ACTIONS:
                             action = cmd["action"]
                             for c in counters.values():

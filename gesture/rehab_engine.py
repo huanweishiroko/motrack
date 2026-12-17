@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE = os.path.join(HERE, "data", "rehab_profile.json")
 
 PASS_MIN = RP.PASS_MIN      # 最差手指得分下限：以 rehab_profile 为唯一来源
+RELEASE_MIN = RP.RELEASE_MIN  # 低于它才算真的松开（滞回下界）
 HOLD_MS = 500               # 累计达标满多久算完成一次
 COOLDOWN_MS = 300           # 两次计数的最短间隔（防阈值抖动连发）
 GRACE_MS = 200              # 保持期间允许的短暂掉线时长（关键点抖动/单帧丢失）
@@ -76,15 +77,17 @@ class RepCounter:
         GRACE_MS     允许中途短暂掉线（关键点抖动 / 单帧检测失败）不作废本次保持
         COOLDOWN_MS  两次计数最小间隔（防阈值附近抖动连续触发）
 
-    释放（回到可计数的 IDLE）只能靠「真的松开」：不达标帧、手离开画面、或 release()。
-    持续保持达标不会重复计数。
+    释放（回到可计数的 IDLE）只能靠「真的松开」：分数掉到 RELEASE_MIN 以下、
+    手离开画面、或 release()。持续保持达标不会重复计数；
+    分数在 RELEASE_MIN 与 PASS_MIN 之间来回波动也不会被当成新的一次。
     """
 
     def __init__(self, hold_ms: int = HOLD_MS, cooldown_ms: int = COOLDOWN_MS,
-                 grace_ms: int = GRACE_MS):
+                 grace_ms: int = GRACE_MS, release_min: float = RELEASE_MIN):
         self.hold_ms = hold_ms
         self.cooldown_ms = cooldown_ms
         self.grace_ms = grace_ms
+        self.release_min = release_min
         self.state = "IDLE"
         self.accum = 0.0          # 本次保持已累计的达标时长
         self.last_ts = None
@@ -110,13 +113,19 @@ class RepCounter:
             self.accum = 0.0
             self.released = False
 
-    def feed(self, ts_ms: int, passed: bool) -> bool:
-        """喂一帧，返回这一帧是否触发了一次计数。"""
+    def feed(self, ts_ms: int, passed: bool, score: float | None = None) -> bool:
+        """喂一帧，返回这一帧是否触发了一次计数。
+
+        score 给出时启用滞回：只有分数掉到 release_min 以下才算「松开」；
+        分数在 release_min 与 PASS_MIN 之间波动不会开启下一次计数。
+        不传 score（旧调用 / 单测）时退化为「不达标即松开」。
+        """
         dt = 0 if self.last_ts is None else min(max(ts_ms - self.last_ts, 0), 200)
         self.last_ts = ts_ms
+        let_go = (not passed) if score is None else (score < self.release_min)
 
         if self.state == "WAIT_RELEASE":
-            if not passed:
+            if let_go:
                 self.released = True
             if self.released and ts_ms - self.cooldown_start >= self.cooldown_ms:
                 self.state = "IDLE"          # 松开过 + 冷却结束，本帧继续往下判断
@@ -141,8 +150,8 @@ class RepCounter:
                 self.released = False
                 self.accum = 0.0
                 return True
-        elif ts_ms - self.last_pass_ts > self.grace_ms:
-            self.state = "IDLE"              # 真的松开了，本次保持作废
+        elif let_go or ts_ms - self.last_pass_ts > self.grace_ms:
+            self.state = "IDLE"              # 真的松开了（或抖动太久），本次保持作废
             self.accum = 0.0
         # 否则：短暂抖动，保留 accum
         return False

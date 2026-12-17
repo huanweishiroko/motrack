@@ -2,6 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>手部康复训练 · Motrack Rehab</title>
 <style>
@@ -102,6 +104,21 @@
               border-radius: 9px; border: 1px solid var(--line); background: var(--panel-2);
               color: var(--text); text-decoration: none; }
   .btn-link:hover { background: #212734; }
+  button.ghost { background: transparent; }
+  .bars { display: flex; align-items: flex-end; gap: 14px; height: 132px; padding: 0 4px 6px;
+          border-bottom: 1px solid var(--line); margin-bottom: 14px; overflow-x: auto; }
+  .bar-col { flex: 1 0 46px; display: flex; flex-direction: column; align-items: center;
+             justify-content: flex-end; height: 100%; }
+  .bar-val { font-size: 11px; color: var(--muted); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+  .bar { width: 26px; border-radius: 5px 5px 0 0; background: linear-gradient(#4c8dff, #2f5db8); }
+  .bar-x { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .hrow { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+          padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px;
+          cursor: pointer; background: var(--panel-2); }
+  .hrow:hover { border-color: #35507a; }
+  .hrow b { font-size: 13.5px; font-weight: 600; }
+  .hsub { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .hmeta { font-size: 12px; color: var(--muted); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -109,6 +126,8 @@
   <header>
     <h1>手部康复训练<span>Motrack Rehab · 训练辅助，非医疗器械</span></h1>
     <span class="badge" id="conn">未连接</span>
+    <span class="badge" id="setInfo" hidden>第 1 组</span>
+    <button id="historyBtn" class="ghost" style="margin-left:auto">历史记录</button>
   </header>
 
   <div class="grid">
@@ -136,7 +155,7 @@
           </select>
         </label>
         <button id="reset">重置计数</button>
-        <button id="finish">结束并看报告</button>
+        <button id="finish">完成本组</button>
       </div>
     </div>
 
@@ -188,7 +207,45 @@
     <div class="modal-actions">
       <a id="downloadCsv" class="btn-link" download>导出 CSV</a>
       <button id="closeReport">关闭</button>
-      <button id="againBtn" class="primary">再来一轮</button>
+      <button id="endTraining">结束训练</button>
+      <button id="againBtn" class="primary">开下一组</button>
+    </div>
+  </div>
+</div>
+
+<!-- 训练总结 -->
+<div class="mask" id="summaryMask" hidden>
+  <div class="modal">
+    <h2 id="sumTitle">训练总结</h2>
+    <div class="sub" id="sumSub"></div>
+    <div class="kpis">
+      <div class="kpi"><span>总组数</span><b id="sumSets">—</b></div>
+      <div class="kpi"><span>总次数</span><b id="sumReps">—</b></div>
+      <div class="kpi"><span>平均分</span><b id="sumAvg">—</b></div>
+      <div class="kpi"><span>最佳组</span><b id="sumBest">—</b></div>
+    </div>
+    <div class="label" style="margin-bottom:8px">各组平均分</div>
+    <div id="sumTrend" class="bars"></div>
+    <table class="rtable">
+      <thead><tr><th>组</th><th>动作</th><th>次数</th><th>均分</th><th>对称度</th></tr></thead>
+      <tbody id="sumRows"></tbody>
+    </table>
+    <div class="modal-actions">
+      <a id="sumCsv" class="btn-link" download>导出整次 CSV</a>
+      <button id="closeSummary">关闭</button>
+      <button id="restartBtn" class="primary">开始新训练</button>
+    </div>
+  </div>
+</div>
+
+<!-- 历史记录 -->
+<div class="mask" id="historyMask" hidden>
+  <div class="modal">
+    <h2>历史记录</h2>
+    <div class="sub">本机数据库里保存的训练记录（只存几何量，不存视频）</div>
+    <div id="historyList"></div>
+    <div class="modal-actions" style="margin-top:14px">
+      <button id="closeHistory">关闭</button>
     </div>
   </div>
 </div>
@@ -228,6 +285,8 @@ let stream = null, timer = null, ws = null, wsReady = false, awaiting = false;
 let templates = {}, passMin = 65, count = 0, lastKeypoints = null, lastSide = null;
 let flashUntil = 0;
 let sessionId = null, reportShown = false;
+let trainingId = null, setIndex = 0;
+const elSet = document.getElementById('setInfo');
 
 /* ---------------- 目标姿态模板 ---------------- */
 async function loadTemplates() {
@@ -259,6 +318,28 @@ function connect() {
   };
 }
 
+/* ---------------- 组（set）：一次训练 = 若干组 ---------------- */
+async function newSet() {
+  if (!trainingId) return;
+  try {
+    const r = await fetch(`${API}/api/rehab/trainings/${trainingId}/sets`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        actions: [selAction.value],
+        target_reps: Math.max(1, Number(inputTarget.value) || 10),
+        affected: document.getElementById('affected').value || null
+      })
+    });
+    const j = await r.json();
+    sessionId = j.session_id;
+    setIndex = j.set_index;
+    elSet.hidden = false;
+    elSet.textContent = `第 ${setIndex} 组`;
+    count = 0; reportShown = false; updateRing();
+    if (ws && wsReady) ws.send(JSON.stringify({ session: sessionId }));
+  } catch (e) { sessionId = null; }
+}
+
 /* ---------------- 摄像头 ---------------- */
 document.getElementById('start').addEventListener('click', async () => {
   if (!Object.keys(templates).length) await loadTemplates();
@@ -277,20 +358,12 @@ document.getElementById('start').addEventListener('click', async () => {
   document.getElementById('stop').disabled = false;
   count = 0; reportShown = false; updateRing();
 
-  // 建一个训练会话：WS 带 session 参数后，计次时后端才写库
+  // 开始一次训练 → 自动建第 1 组；之后「开下一组」不再动摄像头
   try {
-    const r = await fetch(`${API}/api/rehab/sessions`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        actions: [selAction.value],
-        target_reps: Math.max(1, Number(inputTarget.value) || 10),
-        affected: document.getElementById('affected').value || null
-      })
-    });
-    sessionId = (await r.json()).session_id;
-  } catch (e) {
-    sessionId = null;
-  }
+    const r = await fetch(`${API}/api/rehab/trainings`, { method: 'POST' });
+    trainingId = (await r.json()).training_id;
+  } catch (e) { trainingId = null; }
+  await newSet();
 
   connect();
   timer = setInterval(tick, 60);
@@ -305,6 +378,7 @@ document.getElementById('stop').addEventListener('click', () => {
   document.getElementById('start').disabled = false;
   document.getElementById('stop').disabled = true;
   empty.hidden = false;
+  trainingId = null; sessionId = null; elSet.hidden = true;
   setChip('待机', '');
 });
 
@@ -339,7 +413,7 @@ async function finishSession(manual) {
 function showReport(rep) {
   reportShown = true;
   document.getElementById('repTitle').textContent =
-    `训练报告 · ${(rep.plan && rep.plan.actions || []).join(' / ')}`;
+    `第 ${rep.set_index ?? setIndex} 组报告 · ${(rep.plan && rep.plan.actions || []).join(' / ')}`;
   document.getElementById('repSub').textContent =
     `开始 ${rep.started_at || '—'} · 结束 ${rep.ended_at || '—'}` +
     (rep.hands && Object.keys(rep.hands).length
@@ -367,17 +441,100 @@ function showReport(rep) {
   ).join('') || '<tr><td colspan="5" style="color:var(--muted)">本轮还没有完成的动作</td></tr>';
 
   document.getElementById('downloadCsv').href =
-    `${API}/api/rehab/sessions/${sessionId}/export.csv`;
+    `${API}/api/rehab/sessions/${rep.session_id ?? sessionId}/export.csv`;
   document.getElementById('reportMask').hidden = false;
 }
 
 document.getElementById('closeReport').addEventListener('click', () => {
   document.getElementById('reportMask').hidden = true;
 });
-document.getElementById('againBtn').addEventListener('click', () => {
+
+// 开下一组：只新建一组 + 让后端换会话，摄像头不断流
+document.getElementById('againBtn').addEventListener('click', async () => {
   document.getElementById('reportMask').hidden = true;
-  document.getElementById('reset').click();
-  reportShown = false;
+  await newSet();
+});
+
+// 结束训练：汇总本次所有组
+document.getElementById('endTraining').addEventListener('click', async () => {
+  document.getElementById('reportMask').hidden = true;
+  if (!trainingId) return;
+  try {
+    const r = await fetch(`${API}/api/rehab/trainings/${trainingId}/finish`, { method: 'POST' });
+    const j = await r.json();
+    showSummary(j.report, false);
+  } catch (e) {}
+});
+
+/* ---------------- 训练总结 ---------------- */
+function barsHTML(trend) {
+  const pts = (trend || []).filter(t => t.avg_score != null);
+  if (!pts.length) return '<span style="color:var(--muted);font-size:12px">暂无分数</span>';
+  return pts.map(t => {
+    const h = Math.max(4, Math.round((t.avg_score - 70) / 30 * 86));
+    return `<div class="bar-col">
+      <div class="bar-val">${t.avg_score}</div>
+      <div class="bar" style="height:${h}px" title="第 ${t.set_index} 组"></div>
+      <div class="bar-x">第${t.set_index}组</div>
+    </div>`;
+  }).join('');
+}
+
+function showSummary(rep, fromHistory) {
+  if (!rep || rep.error) return;
+  document.getElementById('sumTitle').textContent = `训练总结 · 共 ${rep.set_count} 组`;
+  document.getElementById('sumSub').textContent =
+    `开始 ${(rep.started_at || '—').replace('T', ' ')} · 结束 ${(rep.ended_at || '—').replace('T', ' ')}`;
+  document.getElementById('sumSets').textContent = rep.set_count;
+  document.getElementById('sumReps').textContent = rep.total_reps;
+  document.getElementById('sumAvg').textContent = rep.avg_score != null ? rep.avg_score : '—';
+  document.getElementById('sumBest').textContent = rep.best_set != null ? `第 ${rep.best_set} 组` : '—';
+  document.getElementById('sumTrend').innerHTML = barsHTML(rep.trend);
+  document.getElementById('sumRows').innerHTML = (rep.sets || []).map(s => `<tr>
+      <td>第 ${s.set_index} 组</td>
+      <td>${(s.actions || []).join(' / ')}</td>
+      <td class="num">${s.total_reps} / ${s.target_reps}</td>
+      <td class="num">${s.avg_score != null ? s.avg_score : '—'}</td>
+      <td class="num">${s.symmetry && s.symmetry.available ? s.symmetry.gap_pct + '%' : '—'}</td>
+    </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">还没有数据</td></tr>';
+  document.getElementById('sumCsv').href = `${API}/api/rehab/trainings/${rep.training_id}/export.csv`;
+  document.getElementById('restartBtn').style.display = fromHistory ? 'none' : '';
+  document.getElementById('summaryMask').hidden = false;
+}
+
+document.getElementById('closeSummary').addEventListener('click', () => {
+  document.getElementById('summaryMask').hidden = true;
+});
+document.getElementById('restartBtn').addEventListener('click', () => {
+  window.location.reload();       // 回到初始状态，开始新一次训练
+});
+
+/* ---------------- 历史记录 ---------------- */
+document.getElementById('historyBtn').addEventListener('click', async () => {
+  try {
+    const r = await fetch(`${API}/api/rehab/trainings?limit=30`, { cache: 'no-store' });
+    const list = (await r.json()).trainings || [];
+    document.getElementById('historyList').innerHTML = list.map(t => `
+      <div class="hrow" data-tid="${t.training_id}">
+        <div><b>${(t.started_at || '').replace('T', ' ')}</b>
+             <span class="hsub">${(t.actions || []).join(' / ') || '—'}</span></div>
+        <div class="hmeta">${t.set_count} 组 · ${t.total_reps} 次${t.avg_score != null ? ' · 均分 ' + t.avg_score : ''}</div>
+      </div>`).join('') || '<div style="color:var(--muted);font-size:13px">还没有训练记录</div>';
+    document.getElementById('historyMask').hidden = false;
+  } catch (e) {}
+});
+document.getElementById('historyList').addEventListener('click', async e => {
+  const row = e.target.closest('.hrow');
+  if (!row) return;
+  try {
+    const r = await fetch(`${API}/api/rehab/trainings/${row.dataset.tid}`);
+    const rep = await r.json();
+    document.getElementById('historyMask').hidden = true;
+    showSummary(rep, true);
+  } catch (err) {}
+});
+document.getElementById('closeHistory').addEventListener('click', () => {
+  document.getElementById('historyMask').hidden = true;
 });
 
 /* ---------------- 抽帧 ---------------- */
@@ -412,6 +569,10 @@ function render(d) {
     setChip(d.feedback || '未检测到手', 'warn');
     elHint.textContent = d.feedback || '';
     elHint.className = 'hint';
+    // 没有手时清掉上一帧的分数，不要停留在最后一张有手的画面
+    elScore.textContent = '0';
+    elScore.style.color = 'var(--muted)';
+    renderFingers({}, null);
     drawHands(null);
     return;
   }

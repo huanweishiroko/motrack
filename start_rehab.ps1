@@ -50,7 +50,7 @@ if (-not $ready) {
     Write-Host "后端没起来，看看有没有报错（可以手动跑：cd backend; ..\.venv\Scripts\python -m uvicorn main:app）" -ForegroundColor Red
 } else {
     Write-Host "就绪，打开浏览器 → http://127.0.0.1:$webPort/rehab.html" -ForegroundColor Green
-    Start-Process "http://127.0.0.1:$webPort/rehab.html"
+    Start-Process ("http://127.0.0.1:$webPort/rehab.html?v=" + (Get-Date -Format "HHmmss"))
 }
 
 Write-Host ""
