@@ -27,9 +27,10 @@ import rehab_profile as RP
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE = os.path.join(HERE, "data", "rehab_profile.json")
 
-PASS_MIN = 65.0      # 最差手指得分下限（与 rehab_profile 保持一致）
-HOLD_MS = 500        # 连续达标多久算完成一次
-COOLDOWN_MS = 800    # 计数后多久内不重复计数
+PASS_MIN = RP.PASS_MIN      # 最差手指得分下限：以 rehab_profile 为唯一来源
+HOLD_MS = 500               # 累计达标满多久算完成一次
+COOLDOWN_MS = 300           # 两次计数的最短间隔（防阈值抖动连发）
+GRACE_MS = 200              # 保持期间允许的短暂掉线时长（关键点抖动/单帧丢失）
 
 
 # ---------------------------------------------------------------- 评分
@@ -61,48 +62,89 @@ def hint(result: dict) -> str:
 
 # ---------------------------------------------------------------- 计数：单动作
 class RepCounter:
-    """单动作重复计数。
+    """单动作重复计数（每只手一个实例）。
 
     状态流转：
         IDLE     --达标--> HOLDING
-        HOLDING  --持续 hold_ms--> 记一次，进 COOLDOWN
-        HOLDING  --不达标--> IDLE（保持时间清零）
-        COOLDOWN --冷却结束且已松开--> IDLE
+        HOLDING  --累计达标满 hold_ms--> 记一次，进 WAIT_RELEASE
+        HOLDING  --不达标超过 grace_ms--> IDLE（本次保持作废）
+        HOLDING  --短暂抖动（≤ grace_ms）--> 保持累计，不清零
+        WAIT_RELEASE --出现过不达标 且 距上次计数 ≥ cooldown_ms--> IDLE
 
-    为什么要有 COOLDOWN：手在阈值附近抖动会反复"达标"，冷却能把抖动滤掉。
-    为什么必须"松开"才回到 IDLE：否则一直保持达标状态会被连续计数。
+    三个时间常数各自的作用：
+        HOLD_MS      保持多久才算一次动作（防手从动作路径掠过被误计）
+        GRACE_MS     允许中途短暂掉线（关键点抖动 / 单帧检测失败）不作废本次保持
+        COOLDOWN_MS  两次计数最小间隔（防阈值附近抖动连续触发）
+
+    释放（回到可计数的 IDLE）只能靠「真的松开」：不达标帧、手离开画面、或 release()。
+    持续保持达标不会重复计数。
     """
 
-    def __init__(self, hold_ms: int = HOLD_MS, cooldown_ms: int = COOLDOWN_MS):
+    def __init__(self, hold_ms: int = HOLD_MS, cooldown_ms: int = COOLDOWN_MS,
+                 grace_ms: int = GRACE_MS):
         self.hold_ms = hold_ms
         self.cooldown_ms = cooldown_ms
+        self.grace_ms = grace_ms
         self.state = "IDLE"
-        self.hold_start = 0
+        self.accum = 0.0          # 本次保持已累计的达标时长
+        self.last_ts = None
+        self.last_pass_ts = None
         self.cooldown_start = 0
+        self.released = False     # WAIT_RELEASE 期间是否已出现过不达标帧
         self.count = 0
 
     def reset(self):
         """换动作时清空状态（计数归零、状态回 IDLE）。"""
         self.state = "IDLE"
-        self.hold_start = 0
+        self.accum = 0.0
+        self.last_ts = None
+        self.last_pass_ts = None
         self.cooldown_start = 0
+        self.released = False
         self.count = 0
+
+    def release(self):
+        """视为「已经松开」：手换了 / 手离开画面时调用，保留 count。"""
+        if self.state != "IDLE":
+            self.state = "IDLE"
+            self.accum = 0.0
+            self.released = False
 
     def feed(self, ts_ms: int, passed: bool) -> bool:
         """喂一帧，返回这一帧是否触发了一次计数。"""
+        dt = 0 if self.last_ts is None else min(max(ts_ms - self.last_ts, 0), 200)
+        self.last_ts = ts_ms
+
+        if self.state == "WAIT_RELEASE":
+            if not passed:
+                self.released = True
+            if self.released and ts_ms - self.cooldown_start >= self.cooldown_ms:
+                self.state = "IDLE"          # 松开过 + 冷却结束，本帧继续往下判断
+            else:
+                return False
+
         if self.state == "IDLE":
             if passed:
-                self.state, self.hold_start = "HOLDING", ts_ms
-        elif self.state == "HOLDING":
-            if not passed:
-                self.state = "IDLE"
-            elif ts_ms - self.hold_start >= self.hold_ms:
+                self.state = "HOLDING"
+                self.accum = 0.0
+                self.last_pass_ts = ts_ms
+            return False
+
+        # HOLDING
+        if passed:
+            self.accum += dt
+            self.last_pass_ts = ts_ms
+            if self.accum >= self.hold_ms:
                 self.count += 1
-                self.state, self.cooldown_start = "WAIT_RELEASE", ts_ms
+                self.state = "WAIT_RELEASE"
+                self.cooldown_start = ts_ms
+                self.released = False
+                self.accum = 0.0
                 return True
-        else:  # WAIT_RELEASE：必须「已松开」且「冷却结束」才接受下一次达标
-            if not passed and ts_ms - self.cooldown_start >= self.cooldown_ms:
-                self.state = "IDLE"
+        elif ts_ms - self.last_pass_ts > self.grace_ms:
+            self.state = "IDLE"              # 真的松开了，本次保持作废
+            self.accum = 0.0
+        # 否则：短暂抖动，保留 accum
         return False
 
 

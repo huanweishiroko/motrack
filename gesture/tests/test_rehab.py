@@ -95,6 +95,57 @@ class TestRepCounter(unittest.TestCase):
             c.feed(ts, True)
         self.assertEqual(c.count, 1)
 
+    def test_release_on_hand_switch_counts_next_rep(self):
+        """左右手快切：右手刚计完，换左手（release）后保持 500ms 就该计上。"""
+        c = RE.RepCounter()
+        ts = 0
+        for _ in range(10):                 # 右手保持 600ms → 第 1 次
+            ts += 60
+            c.feed(ts, True)
+        self.assertEqual(c.count, 1)
+        c.release()                         # 换手：检测到手变了
+        for _ in range(10):                 # 左手从第 1 个达标帧起保持满 500ms → 第 2 次
+            ts += 60
+            c.feed(ts, True)
+        self.assertEqual(c.count, 2)
+
+    def test_release_keeps_count(self):
+        c = RE.RepCounter()
+        c.count = 4
+        c.state = "WAIT_RELEASE"
+        c.release()
+        self.assertEqual(c.count, 4)
+        self.assertEqual(c.state, "IDLE")
+
+    def test_short_flicker_does_not_reset_hold(self):
+        """保持中途一帧抖动（≤ grace）不把累计清零。"""
+        c = RE.RepCounter()
+        ts = 0
+        for ok in [True] * 5 + [False] + [True] * 10:
+            ts += 60
+            c.feed(ts, ok)
+        self.assertEqual(c.count, 1)
+
+    def test_long_drop_resets_hold(self):
+        """不达标持续超过 grace：本次保持作废，重新计时。"""
+        c = RE.RepCounter()
+        ts = 0
+        for _ in range(5):
+            ts += 60
+            c.feed(ts, True)                 # 累计 240ms
+        for _ in range(5):
+            ts += 60
+            c.feed(ts, False)                # 持续 300ms > grace → 作废
+        self.assertEqual(c.state, "IDLE")
+        for _ in range(8):
+            ts += 60
+            c.feed(ts, True)                 # 重新累计 420ms < 500ms
+        self.assertEqual(c.count, 0)
+
+    def test_pass_min_single_source(self):
+        """阈值只有在 rehab_profile 定义一份，引擎引用它。"""
+        self.assertIs(RE.PASS_MIN, RP.PASS_MIN)
+
 
 class TestCycleCounter(unittest.TestCase):
     def test_counts_open_fist_open(self):

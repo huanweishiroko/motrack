@@ -295,7 +295,7 @@ gesture/
 
 | 类 | 用途 | 关键约束 |
 |---|---|---|
-| `RepCounter` | 单动作重复计数 | `IDLE → HOLDING → WAIT_RELEASE`：保持 500ms 计一次，**必须松开且过 800ms 冷却**才接受下一次 |
+| `RepCounter` | 单动作重复计数（每只手一个实例） | `IDLE → HOLDING → WAIT_RELEASE`：累计达标 500ms 计一次；中途掉线 ≤200ms 不作废；必须真的松开（不达标 / 手离开画面 / 换手）才接受下一次 |
 | `CycleCounter` | 张握循环计数 | 3 帧迟滞，单帧抖动不切换状态 |
 
 > `WAIT_RELEASE` 是踩坑后加的：最初只有 `COOLDOWN`，用户一直端着姿势，

@@ -158,47 +158,65 @@ async def _make_detector():
     return Detector(det)
 
 
-def _pick_hand(result, side: str | None):
-    """从检测结果里挑一只要评分的手，返回 (landmarks, side_name, score)。"""
-    hands, labels = result.hand_landmarks, result.handedness
-    if not hands:
-        return None
-    candidates = []
-    for i, lm in enumerate(hands):
-        cat = labels[i][0] if i < len(labels) and labels[i] else None
-        name = getattr(cat, "category_name", "").lower() or f"hand{i}"
-        conf = float(getattr(cat, "score", 0.0))
-        candidates.append((lm, name, conf))
-    if side:
-        for c in candidates:
-            if c[1] == side:
-                return c
-        return None
-    return max(candidates, key=lambda c: c[2])
+def _score_frame(frame, action: str, counters: dict, side: str | None, det):
+    """线程池里跑：检测 → 逐只手评分 → 各自计数。返回要下发的 dict。
 
-
-def _score_frame(frame, action: str, counter: RE.RepCounter, side: str | None, det):
-    """跑在线程池里：检测 → 特征 → 评分 → 计数。返回要下发的 dict。"""
+    每只手一个 RepCounter（按检测到的 left/right 分开）：
+    左右手交替时互不干扰，也不会因为「这一帧挑中哪只手」来回抖导致漏计。
+    """
     result = det.detect(frame)
-    picked = _pick_hand(result, side)
-    if picked is None:
-        return {"type": "state", "detected": False, "count": counter.count,
-                "feedback": "没有检测到手，把手放到画面中间"}
-
-    landmarks, hand_side, conf = picked
+    now = int(time.time() * 1000)
     h, w = frame.shape[:2]
-    mirror, sure = decide_mirror(hand_side, conf, main.TRAIN_SIDE, main.MIN_SIDE_CONF)
-    pts = numpy.array([[lm.x, lm.y, lm.z] for lm in landmarks], numpy.float32)
-    feat = extract(pts, w, h, align=main.CLF_ALIGN,
-                   min_hand_px=main.MIN_HAND_PX, mirror=mirror)
-    if feat is None:
-        return {"type": "state", "detected": False, "count": counter.count,
-                "feedback": "手离镜头太远，靠近一点"}
+    hands = result.hand_landmarks or []
+    labels = result.handedness or []
+    evaluated = {}
+    too_far = False
 
-    res = RE.evaluate(feat, action, PROFILE)
-    counted = counter.feed(int(time.time() * 1000), res["passed"])
-    keypoints = {f"{hand_side}_{name}": [round(lm.x, 4), round(lm.y, 4), round(lm.z, 4)]
-                 for name, lm in zip(main.HAND_KEYS, landmarks)}
+    for i, landmarks in enumerate(hands):
+        cat = labels[i][0] if i < len(labels) and labels[i] else None
+        label = getattr(cat, "category_name", "").lower() or f"hand{i}"
+        if side and label != side:
+            continue
+        if label in evaluated:              # 同名（极少）只取第一只
+            continue
+        conf = float(getattr(cat, "score", 0.0))
+        counter = counters.get(label)
+        if counter is None:
+            counter = counters[label] = RE.RepCounter()
+        mirror, sure = decide_mirror(label, conf, main.TRAIN_SIDE, main.MIN_SIDE_CONF)
+        pts = numpy.array([[lm.x, lm.y, lm.z] for lm in landmarks], numpy.float32)
+        feat = extract(pts, w, h, align=main.CLF_ALIGN,
+                       min_hand_px=main.MIN_HAND_PX, mirror=mirror)
+        if feat is None:
+            counter.release()               # 太远/太小：当作松开
+            too_far = True
+            continue
+        res = RE.evaluate(feat, action, PROFILE)
+        counted = counter.feed(now, res["passed"])
+        evaluated[label] = {"landmarks": landmarks, "res": res, "counted": counted,
+                            "sure": sure, "count": counter.count}
+
+    # 这一帧没出现的手：视为离开画面 → 松开（保留 count）
+    for label, counter in counters.items():
+        if label not in evaluated:
+            counter.release()
+
+    total = sum(c.count for c in counters.values())
+    if not evaluated:
+        return {"type": "state", "detected": False, "count": total,
+                "feedback": "手离镜头太远，靠近一点" if too_far else "没有检测到手，把手放到画面中间"}
+
+    # 画面里显示哪只手：取「最差手指分」更高的那只（正在做动作的那只）
+    focus_label = max(evaluated, key=lambda k: evaluated[k]["res"]["worst"])
+    focus = evaluated[focus_label]
+    res = focus["res"]
+    keypoints = {f"{focus_label}_{name}": [round(lm.x, 4), round(lm.y, 4), round(lm.z, 4)]
+                 for name, lm in zip(main.HAND_KEYS, focus["landmarks"])}
+    counted_items = [
+        {"hand": label, "score": e["res"]["score"], "worst_finger": e["res"]["worst_finger"],
+         "worst": e["res"]["worst"], "fingers": e["res"]["fingers"]}
+        for label, e in evaluated.items() if e["counted"]
+    ]
     return {
         "type": "rep",
         "detected": True,
@@ -208,13 +226,17 @@ def _score_frame(frame, action: str, counter: RE.RepCounter, side: str | None, d
         "worst_finger": res["worst_finger"],
         "worst": res["worst"],
         "passed": res["passed"],
-        "count": counter.count,
-        "just_counted": counted,
+        "count": total,
+        "just_counted": bool(counted_items),
+        "counted": counted_items,
         "hint": RE.hint(res),
-        "hand": hand_side,
-        "side_sure": sure,
+        "hand": focus_label,
+        "side_sure": focus["sure"],
         "keypoints": keypoints,
-        "ts": int(time.time() * 1000),
+        "hands": {label: {"score": e["res"]["score"], "worst": e["res"]["worst"],
+                           "passed": e["res"]["passed"], "count": e["count"]}
+                  for label, e in evaluated.items()},
+        "ts": now,
     }
 
 
@@ -225,7 +247,7 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
     if action not in ACTIONS:
         action = "全张开"
 
-    counter = RE.RepCounter()
+    counters: dict = {}                      # 每只手一个计数器
     slot = {"blob": None}
     stop = asyncio.Event()
     det = None
@@ -248,7 +270,8 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
                         cmd = json.loads(text)
                         if cmd.get("action") in ACTIONS:
                             action = cmd["action"]
-                            counter.reset()             # 换动作即重新计数
+                            for c in counters.values():
+                                c.reset()                   # 换动作即重新计数
                             await ws.send_json({"type": "ack", "action": action})
                     except Exception:
                         pass
@@ -283,16 +306,17 @@ async def ws_rehab(ws: WebSocket, action: str = "全张开", side: str | None = 
                 det = await _make_detector()
             use = det or _shared()
             payload = await to_thread.run_sync(
-                _score_frame, frame, action, counter, side, use)
+                _score_frame, frame, action, counters, side, use)
 
             # 只在「刚完成一次」时落盘，避免每帧写库
-            if session and payload.get("just_counted"):
-                try:
-                    RS.add_rep(session, payload["action"], payload["score"],
-                               payload["worst_finger"], payload["worst"], payload["fingers"],
-                               hand=payload.get("hand"))
-                except Exception as e:
-                    print(f"[rehab] 写库失败：{e}")
+            if session and payload.get("counted"):
+                for item in payload["counted"]:
+                    try:
+                        RS.add_rep(session, payload["action"], item["score"],
+                                   item["worst_finger"], item["worst"], item["fingers"],
+                                   hand=item["hand"])
+                    except Exception as e:
+                        print(f"[rehab] 写库失败：{e}")
             if session:
                 payload["session_id"] = session
             await ws.send_json(payload)
